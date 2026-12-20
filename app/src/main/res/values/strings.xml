@@ -127,7 +127,11 @@
     <string name="send">Send</string>
     <string name="copy_text">Copy Text</string>
     <string name="copy_code">Copy Code</string>
+    <string name="copied">Copied</string>
     <string name="code">Code</string>
+    <string name="code_lines_count">%1$d lines</string>
+    <string name="show_all_code_lines">Show all %1$d lines</string>
+    <string name="collapse_code">Collapse</string>
     <string name="retry">Retry</string>
     <string name="ask_a_question">Ask a question…</string>
     <string name="show_more">Show more</string>

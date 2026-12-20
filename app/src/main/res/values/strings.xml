@@ -189,7 +189,7 @@
     <string name="timeout">Timeout</string>
     <string name="timeout_icon">Timeout Icon</string>
     <string name="timeout_seconds_label">Timeout (seconds)</string>
-    <string name="timeout_setting_description">Maximum idle time between streamed response chunks. Set to 0 to disable the timeout.</string>
+    <string name="timeout_setting_description">Maximum idle time between streamed response chunks, and timeout for MCP and tool calls. Set to 0 to disable.</string>
     <string name="timeout_invalid">Enter 0 or a positive number of seconds.</string>
     <string name="gemini_safety_settings">Gemini safety settings</string>
     <string name="gemini_safety_settings_description">Harassment, hate speech, sexual, dangerous content</string>

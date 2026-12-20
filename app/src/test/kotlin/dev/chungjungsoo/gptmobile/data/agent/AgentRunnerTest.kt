@@ -131,7 +131,7 @@ class AgentRunnerTest {
         val executions = AtomicInteger()
         val session = session { _, _ ->
             flow {
-                repeat(25) { emit(toolCall("call_$it")) }
+                repeat(AgentRunLimits.DEFAULT_MAX_TOOL_CALLS + 1) { emit(toolCall("call_$it")) }
                 emit(ProviderEvent.Completed)
             }
         }

@@ -16,14 +16,18 @@ internal fun mistralChatCompletionPayload(encodedRequest: String): String {
         messages.map { message ->
             val messageObject = message as? JsonObject ?: return@map message
             val content = messageObject["content"] as? JsonArray ?: return@map message
+            var messageChanged = false
             val parts = JsonArray(
                 content.map { part ->
                     val rewritten = rewriteMistralImagePart(part)
-                    if (rewritten != part) changed = true
+                    if (rewritten != part) {
+                        messageChanged = true
+                        changed = true
+                    }
                     rewritten
                 }
             )
-            if (!changed) message else messageObject.replacing("content", parts)
+            if (!messageChanged) message else messageObject.replacing("content", parts)
         }
     )
     if (!changed) return encodedRequest

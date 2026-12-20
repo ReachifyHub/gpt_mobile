@@ -1,20 +1,25 @@
 package dev.chungjungsoo.gptmobile.data.agent.tool
 
+import dev.chungjungsoo.gptmobile.BuildConfig
 import dev.chungjungsoo.gptmobile.data.network.NetworkClient
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.http.HttpHeaders
 import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpClientTransport
+import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError
+import io.modelcontextprotocol.kotlin.sdk.shared.RequestOptions
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.ListToolsRequest
 import io.modelcontextprotocol.kotlin.sdk.types.PaginatedRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import java.io.IOException
 import java.net.URI
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -26,7 +31,8 @@ class McpConnectionConfig(
     val connectionUid: String,
     val endpointUrl: String,
     val allowCleartext: Boolean,
-    val authorizationHeader: String? = null
+    val authorizationHeader: String? = null,
+    val requestTimeoutMillis: Long? = null
 )
 
 @Singleton
@@ -50,7 +56,8 @@ class McpClientManager internal constructor(
         do {
             check(++pageCount <= MAX_TOOL_PAGES) { "MCP server returned too many tool pages." }
             val page = client.listTools(
-                request = if (cursor == null) ListToolsRequest() else ListToolsRequest(PaginatedRequestParams(cursor))
+                request = if (cursor == null) ListToolsRequest() else ListToolsRequest(PaginatedRequestParams(cursor)),
+                options = config.toRequestOptions()
             )
             tools += page.tools
             check(tools.size <= MAX_DISCOVERED_TOOLS) { "MCP server returned too many tools." }
@@ -65,7 +72,11 @@ class McpClientManager internal constructor(
         toolName: String,
         arguments: JsonObject
     ): CallToolResult = withSession(config) { client ->
-        client.callTool(toolName, arguments)
+        client.callTool(
+            name = toolName,
+            arguments = arguments,
+            options = config.toRequestOptions()
+        )
     }
 
     suspend fun close(connectionUid: String) {
@@ -88,12 +99,25 @@ class McpClientManager internal constructor(
         return try {
             block(session.client)
         } catch (error: CancellationException) {
-            withContext(NonCancellable) { invalidate(config.connectionUid, session) }
             throw error
         } catch (error: Exception) {
-            invalidate(config.connectionUid, session)
+            if (shouldInvalidateSession(error)) {
+                invalidate(config.connectionUid, session)
+            }
             throw error
         }
+    }
+
+    private fun shouldInvalidateSession(error: Exception): Boolean = generateSequence<Throwable>(error) { it.cause }
+        .any { cause ->
+            cause is StreamableHttpError ||
+                cause is IOException ||
+                cause is IllegalStateException
+        }
+
+    private fun McpConnectionConfig.toRequestOptions(): RequestOptions {
+        val timeoutMillis = requestTimeoutMillis?.takeIf { it > 0L } ?: DEFAULT_REQUEST_TIMEOUT_MS
+        return RequestOptions(timeout = timeoutMillis.milliseconds)
     }
 
     private suspend fun session(config: McpConnectionConfig): Session {
@@ -190,7 +214,8 @@ class McpClientManager internal constructor(
 
     private companion object {
         const val CLIENT_NAME = "gpt-mobile"
-        const val CLIENT_VERSION = "0.8.0"
+        val CLIENT_VERSION: String = BuildConfig.VERSION_NAME
+        const val DEFAULT_REQUEST_TIMEOUT_MS = 15 * 60 * 1_000L
         const val MAX_TOOL_PAGES = 100
         const val MAX_DISCOVERED_TOOLS = 512
         const val MAX_ENDPOINT_LENGTH = 4 * 1024

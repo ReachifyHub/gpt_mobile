@@ -27,6 +27,11 @@ data class ResolvedAgentTool(
     val modelToolName: String
 )
 
+data class ToolResolutionResult(
+    val tools: List<ResolvedAgentTool>,
+    val warnings: List<String> = emptyList()
+)
+
 class AgentToolResolver @Inject constructor(
     private val toolConnectionRepository: ToolConnectionRepository,
     private val secretVault: SecretVault,
@@ -34,8 +39,11 @@ class AgentToolResolver @Inject constructor(
     private val mcpClientManager: McpClientManager,
     private val mcpOAuthCoordinator: McpOAuthCoordinator
 ) {
-    suspend fun discoverMcpTools(connection: ToolConnection): List<Tool> {
-        val config = mcpConfig(connection)
+    suspend fun discoverMcpTools(
+        connection: ToolConnection,
+        requestTimeoutMillis: Long? = null
+    ): List<Tool> {
+        val config = mcpConfig(connection, requestTimeoutMillis = requestTimeoutMillis)
         return try {
             mcpClientManager.listTools(config)
         } catch (error: Exception) {
@@ -44,16 +52,26 @@ class AgentToolResolver @Inject constructor(
                 mcpConfig(
                     connection,
                     forceOAuthRefresh = true,
-                    rejectedAuthorizationHeader = config.authorizationHeader
+                    rejectedAuthorizationHeader = config.authorizationHeader,
+                    requestTimeoutMillis = requestTimeoutMillis
                 )
             )
         }
     }
 
-    suspend fun resolve(profileUid: String): List<ResolvedAgentTool> {
+    suspend fun resolve(
+        profileUid: String,
+        requestTimeoutMillis: Long? = null
+    ): List<ResolvedAgentTool> = resolveWithWarnings(profileUid, requestTimeoutMillis).tools
+
+    suspend fun resolveWithWarnings(
+        profileUid: String,
+        requestTimeoutMillis: Long? = null
+    ): ToolResolutionResult {
         val resolved = mutableListOf(
             CurrentDateTool().resolved(null, null, BuiltInAgentTool.CURRENT_DATE)
         )
+        val warnings = mutableListOf<String>()
         val bindings = toolConnectionRepository.listBindingsWithConnections(profileUid)
             .sortedWith(compareBy<AgentToolBindingWithConnection> { it.binding.toolName }.thenBy { it.binding.connectionUid ?: "" }.thenBy { it.binding.bindingUid })
         bindings
@@ -66,15 +84,20 @@ class AgentToolResolver @Inject constructor(
             .toSortedMap()
             .values
             .forEach { mcpBindings ->
+                val connection = requireNotNull(mcpBindings.first().connection)
                 try {
-                    resolved += resolveMcpTools(requireNotNull(mcpBindings.first().connection), mcpBindings)
+                    resolved += resolveMcpTools(connection, mcpBindings, requestTimeoutMillis)
                 } catch (error: CancellationException) {
                     throw error
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    val reason = error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName ?: "unknown error"
+                    warnings += "MCP server '${connection.name}' unavailable: $reason"
                 }
             }
-        return resolved.distinctBy { it.modelToolName }
-            .sortedBy { it.modelToolName }
+        return ToolResolutionResult(
+            tools = resolved.distinctBy { it.modelToolName }.sortedBy { it.modelToolName },
+            warnings = warnings
+        )
     }
 
     private suspend fun resolveBinding(binding: AgentToolBindingWithConnection): ResolvedAgentTool? = when (binding.binding.toolName) {
@@ -124,17 +147,20 @@ class AgentToolResolver @Inject constructor(
 
     private suspend fun resolveMcpTools(
         connection: ToolConnection,
-        bindings: List<AgentToolBindingWithConnection>
+        bindings: List<AgentToolBindingWithConnection>,
+        requestTimeoutMillis: Long?
     ): List<ResolvedAgentTool> {
         val selectedNames = bindings.map { it.binding.toolName }.toSet()
-        val remoteTools = discoverMcpTools(connection)
+        val remoteTools = discoverMcpTools(connection, requestTimeoutMillis)
         return remoteTools
             .filter { it.name in selectedNames }
             .map { remoteTool ->
                 val tool = McpAgentTool(
                     definition = mcpToolDefinition(connection.alias, remoteTool),
                     authType = connection.authType,
-                    config = { forceRefresh, rejectedHeader -> mcpConfig(connection, forceRefresh, rejectedHeader) },
+                    config = { forceRefresh, rejectedHeader ->
+                        mcpConfig(connection, forceRefresh, rejectedHeader, requestTimeoutMillis)
+                    },
                     remoteToolName = remoteTool.name,
                     clientManager = mcpClientManager
                 )
@@ -151,7 +177,8 @@ class AgentToolResolver @Inject constructor(
     private suspend fun mcpConfig(
         connection: ToolConnection,
         forceOAuthRefresh: Boolean = false,
-        rejectedAuthorizationHeader: String? = null
+        rejectedAuthorizationHeader: String? = null,
+        requestTimeoutMillis: Long? = null
     ): McpConnectionConfig {
         val authorization = when (connection.authType) {
             ToolConnectionAuthType.NONE -> null
@@ -170,7 +197,8 @@ class AgentToolResolver @Inject constructor(
             connectionUid = connection.connectionUid,
             endpointUrl = connection.endpointUrl ?: throw IllegalArgumentException("MCP endpoint is required."),
             allowCleartext = connection.allowCleartext,
-            authorizationHeader = authorization
+            authorizationHeader = authorization,
+            requestTimeoutMillis = requestTimeoutMillis
         )
     }
 

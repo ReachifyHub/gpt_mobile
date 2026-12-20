@@ -1,5 +1,6 @@
 package dev.chungjungsoo.gptmobile.util
 
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 
@@ -9,10 +10,10 @@ internal fun platformTimeoutSecondsToSocketTimeoutMillis(timeoutSeconds: Int): L
 }
 
 internal fun HttpRequestBuilder.applyPlatformStreamingTimeout(timeoutSeconds: Int) {
-    platformTimeoutSecondsToSocketTimeoutMillis(timeoutSeconds)?.let { socketTimeoutMillis ->
-        timeout {
-            this.socketTimeoutMillis = socketTimeoutMillis
-        }
+    val socketTimeout = platformTimeoutSecondsToSocketTimeoutMillis(timeoutSeconds)
+    timeout {
+        this.requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+        this.socketTimeoutMillis = socketTimeout ?: HttpTimeoutConfig.INFINITE_TIMEOUT_MS
     }
 }
 

@@ -351,6 +351,7 @@ private suspend fun HttpResponse.readBoundedBody(): ByteArray {
         val read = channel.readAvailable(buffer, 0, buffer.size)
         if (read == -1) break
         if (read == 0) {
+            if (channel.isClosedForRead) break
             yield()
             continue
         }

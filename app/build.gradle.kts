@@ -25,7 +25,8 @@ val localDebugNdkVersion = providers.fileContents(rootProject.layout.projectDire
     .asText.orNull?.trim()?.takeIf { it.isNotEmpty() }
 val hasStagedNpuLibraries = npuExpectedNames.all { npuRoot.resolve("jni/arm64-v8a/$it").isFile }
 val debugJniRoot = npuRoot.resolve("cache/debug-jni")
-val useDebugDispatch = !hasStagedNpuLibraries && debugJniRoot.isDirectory
+val hasDebugDispatch = npuExpectedNames.all { debugJniRoot.resolve("arm64-v8a/$it").isFile }
+val useDebugDispatch = !hasStagedNpuLibraries && hasDebugDispatch
 
 extensions.configure<ApplicationExtension> {
     namespace = "dev.chungjungsoo.gptmobile"
@@ -69,7 +70,19 @@ extensions.configure<ApplicationExtension> {
         disable += "MissingTranslation"
     }
 
+    signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -107,8 +120,12 @@ extensions.configure<ApplicationExtension> {
             }
         }
     }
-    sourceSets.getByName("release").jniLibs.srcDir(npuRoot.resolve("jni"))
-    sourceSets.getByName("debug").jniLibs.srcDir(if (useDebugDispatch) debugJniRoot else npuRoot.resolve("jni"))
+    if (hasStagedNpuLibraries) {
+        sourceSets.getByName("release").jniLibs.srcDir(npuRoot.resolve("jni"))
+    }
+    if (useDebugDispatch || hasStagedNpuLibraries) {
+        sourceSets.getByName("debug").jniLibs.srcDir(if (useDebugDispatch) debugJniRoot else npuRoot.resolve("jni"))
+    }
     sourceSets.getByName("main").assets.srcDir(npuRoot.resolve("notices"))
 }
 
@@ -262,6 +279,10 @@ val verifyDebugDispatch = registerNpuVerification("verifyDebugDispatch", debugJn
 
 tasks.configureEach {
     if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
-        dependsOn(if (name.startsWith("mergeDebug") && useDebugDispatch) verifyDebugDispatch else verifyNpuLibraries)
+        if (name.startsWith("mergeDebug") && useDebugDispatch) {
+            dependsOn(verifyDebugDispatch)
+        } else if (hasStagedNpuLibraries) {
+            dependsOn(verifyNpuLibraries)
+        }
     }
 }

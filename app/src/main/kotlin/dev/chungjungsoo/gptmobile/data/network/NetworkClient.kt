@@ -1,10 +1,12 @@
 package dev.chungjungsoo.gptmobile.data.network
 
+import dev.chungjungsoo.gptmobile.BuildConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngineFactory
 import io.ktor.client.plugins.DefaultRequest
 import io.ktor.client.plugins.HttpRequestRetry
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.logging.DEFAULT
 import io.ktor.client.plugins.logging.LogLevel
@@ -35,7 +37,11 @@ class NetworkClient @Inject constructor(
             install(SSE)
 
             install(HttpRequestRetry) { noRetry() }
-            install(HttpTimeout)
+            install(HttpTimeout) {
+                connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = DEFAULT_SOCKET_TIMEOUT_MS
+            }
 
             install(Logging) {
                 logger = Logger.DEFAULT
@@ -73,7 +79,11 @@ class NetworkClient @Inject constructor(
             explicitNulls = false
         }
 
-        internal fun resolveNetworkLogLevel(): LogLevel = LogLevel.HEADERS
+        private const val DEFAULT_CONNECT_TIMEOUT_MS = 30_000L
+        private const val DEFAULT_SOCKET_TIMEOUT_MS = 15 * 60 * 1_000L
+
+        internal fun resolveNetworkLogLevel(isDebug: Boolean = BuildConfig.DEBUG): LogLevel =
+            if (isDebug) LogLevel.HEADERS else LogLevel.NONE
 
         internal fun isSensitiveHeader(header: String): Boolean = header.equals(HttpHeaders.Authorization, ignoreCase = true) ||
             header.equals("x-goog-api-key", ignoreCase = true) ||

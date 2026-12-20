@@ -246,6 +246,6 @@ private class BridgedOpenApiTool(
     }
 
     private companion object {
-        const val TOOL_EXECUTE_TIMEOUT_MS = 60_000L
+        const val TOOL_EXECUTE_TIMEOUT_MS = 15 * 60_000L
     }
 }

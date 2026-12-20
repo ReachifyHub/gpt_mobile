@@ -14,13 +14,34 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 
 data class AgentRunLimits(
-    val runTimeoutMillis: Long = 15 * 60 * 1000L,
-    val maxRounds: Int = 8,
-    val maxToolCalls: Int = 24,
+    val runTimeoutMillis: Long = DEFAULT_RUN_TIMEOUT_MS,
+    val maxRounds: Int = DEFAULT_MAX_ROUNDS,
+    val maxToolCalls: Int = DEFAULT_MAX_TOOL_CALLS,
     val maxConcurrentTools: Int = 4,
-    val toolTimeoutMillis: Long = 60 * 1000L,
+    val toolTimeoutMillis: Long = DEFAULT_TOOL_TIMEOUT_MS,
     val maxToolOutputBytes: Int = 64 * 1024
-)
+) {
+    companion object {
+        const val DEFAULT_RUN_TIMEOUT_MS: Long = 15 * 60 * 1000L
+        const val DEFAULT_TOOL_TIMEOUT_MS: Long = 15 * 60 * 1000L
+        const val UNBOUNDED_TIMEOUT_MS: Long = 60 * 60 * 1000L
+        const val DEFAULT_MAX_ROUNDS: Int = 64
+        const val DEFAULT_MAX_TOOL_CALLS: Int = 256
+
+        fun forPlatformTimeout(timeoutSeconds: Int): AgentRunLimits {
+            val toolTimeoutMillis = if (timeoutSeconds <= 0) {
+                UNBOUNDED_TIMEOUT_MS
+            } else {
+                timeoutSeconds.toLong().coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
+            }
+            val runTimeoutMillis = maxOf(DEFAULT_RUN_TIMEOUT_MS, toolTimeoutMillis)
+            return AgentRunLimits(
+                runTimeoutMillis = runTimeoutMillis,
+                toolTimeoutMillis = toolTimeoutMillis
+            )
+        }
+    }
+}
 
 class AgentRunner(
     private val limits: AgentRunLimits = AgentRunLimits(),

@@ -6,6 +6,7 @@ import dev.chungjungsoo.gptmobile.R
 import dev.chungjungsoo.gptmobile.data.ModelConstants
 import dev.chungjungsoo.gptmobile.data.agent.AgentProviderSession
 import dev.chungjungsoo.gptmobile.data.agent.AgentRunEvent
+import dev.chungjungsoo.gptmobile.data.agent.AgentRunLimits
 import dev.chungjungsoo.gptmobile.data.agent.AgentRunner
 import dev.chungjungsoo.gptmobile.data.agent.AgentToolDefinition
 import dev.chungjungsoo.gptmobile.data.agent.AgentToolExchange
@@ -205,7 +206,15 @@ class ChatRepositoryImpl @Inject constructor(
     ): Flow<ApiState> = flow {
         emit(ApiState.Loading)
         try {
-            val resolvedTools = agentToolResolver.resolve(platform.uid)
+            val runLimits = AgentRunLimits.forPlatformTimeout(platform.timeout)
+            val resolution = agentToolResolver.resolveWithWarnings(
+                profileUid = platform.uid,
+                requestTimeoutMillis = runLimits.toolTimeoutMillis
+            )
+            resolution.warnings.forEach { warning ->
+                emit(ApiState.Notice(warning, persistent = true))
+            }
+            val resolvedTools = resolution.tools
             val chatId = userMessages.firstOrNull()?.chatId ?: 0
             val toolEvidence = loadToolEvidence(assistantMessages, platform)
             val toolDefinitionTokens = estimateAssignedToolDefinitionTokens(resolvedTools)
@@ -291,6 +300,7 @@ class ChatRepositoryImpl @Inject constructor(
             var retryWithoutEffort = false
             var requestPlatform = platform
             val runner = AgentRunner(
+                limits = runLimits,
                 afterCompleteExchange = { exchanges ->
                     // The callback follows exactly one completed exchange. Keep the durable source
                     // separately when the provider's working exchange list is replaced.
@@ -332,7 +342,7 @@ class ChatRepositoryImpl @Inject constructor(
                                 toolDefinitionNames = resolvedTools.map { it.tool.definition.name },
                                 force = true,
                                 protectCurrent = false,
-                                outputReserve = outputReserve,
+                                outputReserve = reserve,
                                 onCompactionState = { active -> emit(ApiState.Compaction(active)) }
                             )
                         ) {
@@ -364,94 +374,44 @@ class ChatRepositoryImpl @Inject constructor(
                     }
                 }
             )
-            runner.run(mutableSession, runnerTools).collect { runEvent ->
-                when (runEvent) {
-                    is AgentRunEvent.Provider -> when (val providerEvent = runEvent.event) {
-                        is ProviderEvent.ThinkingDelta -> {
-                            producedProviderOutput = true
-                            emit(ApiState.Thinking(providerEvent.text))
-                        }
-
-                        is ProviderEvent.TextDelta -> {
-                            producedProviderOutput = true
-                            assistantProgress.append(providerEvent.text)
-                            emit(ApiState.Success(providerEvent.text))
-                        }
-
-                        is ProviderEvent.Usage -> {
-                            latestUsage = providerEvent
-                            usageAdjustment = providerEvent.inputTokens - lastRequestEstimate + providerEvent.outputTokens
-                        }
-
-                        is ProviderEvent.Failed -> {
-                            val canRetry = !producedProviderOutput &&
-                                completedExchanges.isEmpty() &&
-                                !retryWithoutEffort &&
-                                requestThinkingEffort(platform) != null &&
-                                thinkingEffortParameterRejected(providerEvent.message)
-                            if (canRetry) {
-                                retryWithoutEffort = true
-                            } else {
-                                emit(ApiState.Error(providerEvent.message))
-                            }
-                        }
-
-                        is ProviderEvent.Notice -> emit(ApiState.Notice(providerEvent.message, providerEvent.persistent))
-
-                        is ProviderEvent.ToolCall -> {
-                            producedProviderOutput = true
-                            val toolEvent = trace.start(providerEvent)
-                            emit(ApiState.ToolCall(toolEvent.sequence))
-                        }
-
-                        is ProviderEvent.ToolResult -> Unit
-
-                        ProviderEvent.Completed -> runCompleted = true
-                    }
-
-                    is AgentRunEvent.ToolStarted -> Unit
-
-                    is AgentRunEvent.ToolFinished -> trace.finish(runEvent.call, runEvent.result)
-
-                    is AgentRunEvent.Notice -> emit(ApiState.Notice(runEvent.message, runEvent.persistent))
-                }
-            }
-            if (retryWithoutEffort) {
-                rememberEffortUnsupported(platform)
-                emit(
-                    ApiState.Notice(
-                        contextString(
-                            R.string.thinking_effort_rejected_notice,
-                            "This model rejected the thinking effort setting. Retrying without it."
-                        ),
-                        persistent = true
-                    )
-                )
-                requestPlatform = platform.copy().also { retryPlatform -> retryPlatform.omitThinkingEffort = true }
-                mutableSession.inner = openPreparedSession(
-                    prepared.turns,
-                    requestPlatform,
-                    resolvedTools.map { it.tool },
-                    prepared,
-                    onUnconfirmedCancellation
-                )
+            suspend fun collectRunEvents(allowEffortRetry: Boolean) {
                 runner.run(mutableSession, runnerTools).collect { runEvent ->
                     when (runEvent) {
                         is AgentRunEvent.Provider -> when (val providerEvent = runEvent.event) {
-                            is ProviderEvent.ThinkingDelta -> emit(ApiState.Thinking(providerEvent.text))
+                            is ProviderEvent.ThinkingDelta -> {
+                                producedProviderOutput = true
+                                emit(ApiState.Thinking(providerEvent.text))
+                            }
 
                             is ProviderEvent.TextDelta -> {
+                                producedProviderOutput = true
                                 assistantProgress.append(providerEvent.text)
                                 emit(ApiState.Success(providerEvent.text))
                             }
 
-                            is ProviderEvent.Usage -> latestUsage = providerEvent
+                            is ProviderEvent.Usage -> {
+                                latestUsage = providerEvent
+                                usageAdjustment = providerEvent.inputTokens - lastRequestEstimate + providerEvent.outputTokens
+                            }
 
-                            is ProviderEvent.Failed -> emit(ApiState.Error(providerEvent.message))
+                            is ProviderEvent.Failed -> {
+                                val canRetry = allowEffortRetry &&
+                                    !producedProviderOutput &&
+                                    completedExchanges.isEmpty() &&
+                                    !retryWithoutEffort &&
+                                    requestThinkingEffort(platform) != null &&
+                                    thinkingEffortParameterRejected(providerEvent.message)
+                                if (canRetry) {
+                                    retryWithoutEffort = true
+                                } else {
+                                    emit(ApiState.Error(providerEvent.message))
+                                }
+                            }
 
                             is ProviderEvent.Notice -> emit(ApiState.Notice(providerEvent.message, providerEvent.persistent))
 
                             is ProviderEvent.ToolCall -> {
+                                producedProviderOutput = true
                                 val toolEvent = trace.start(providerEvent)
                                 emit(ApiState.ToolCall(toolEvent.sequence))
                             }
@@ -468,6 +428,31 @@ class ChatRepositoryImpl @Inject constructor(
                         is AgentRunEvent.Notice -> emit(ApiState.Notice(runEvent.message, runEvent.persistent))
                     }
                 }
+            }
+            collectRunEvents(allowEffortRetry = true)
+            if (retryWithoutEffort) {
+                rememberEffortUnsupported(platform)
+                emit(
+                    ApiState.Notice(
+                        contextString(
+                            R.string.thinking_effort_rejected_notice,
+                            "This model rejected the thinking effort setting. Retrying without it."
+                        ),
+                        persistent = true
+                    )
+                )
+                requestPlatform = platform.copy().also { retryPlatform -> retryPlatform.omitThinkingEffort = true }
+                assistantProgress.clear()
+                latestUsage = null
+                usageAdjustment = 0
+                mutableSession.inner = openPreparedSession(
+                    prepared.turns,
+                    requestPlatform,
+                    resolvedTools.map { it.tool },
+                    prepared,
+                    onUnconfirmedCancellation
+                )
+                collectRunEvents(allowEffortRetry = false)
             }
             val usage = latestUsage
             if (runCompleted && !didCompactDuringRun && usage != null && userMessages.isNotEmpty()) {
